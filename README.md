@@ -101,7 +101,7 @@ Web アプリ（[abr-web](#web-アプリabr-web)）の検索は `city LIKE '%町
 ```bash
 npm install
 cp .env.example .env     # DB の接続先（compose.yaml の MySQL に合わせてある）
-npm run db:up            # MySQL 8.4（ポート 3307）・Elasticsearch・Kibana を起動
+npm run db:up            # MySQL 8.4（ポート 3307）・Elasticsearch を起動
 npm run download         # データを data/ にダウンロード
 npx prisma generate      # Prisma のクライアントを作る
 npx prisma migrate deploy   # テーブルを作る
@@ -132,8 +132,8 @@ npm run es:verify                       # MySQL と Elasticsearch で、同じ�
 ### 注意
 
 - **パスワード**：[compose.yaml](compose.yaml) と `.env.example` に書いてあるパスワード（`abr`、`root`）は、手元で試すための決め打ちの値です。本番や共有の DB には使わないでください
-- **接続できる範囲**：MySQL（`127.0.0.1:3307`）、Elasticsearch 9.5.5（`127.0.0.1:9200`）、Kibana 9.5.5（`127.0.0.1:5601`、Elasticsearch の管理画面）は、どれも手元の PC からだけ接続できるようにしてあります。Elasticsearch は手元専用なので、ログインを無くしています
-- **メモリ**：Elasticsearch と Kibana で、合わせて約 2.5 GB 使います。使わないときは `docker compose stop es kibana` で止められます
+- **接続できる範囲**：MySQL（`127.0.0.1:3307`）、Elasticsearch 9.5.5（`127.0.0.1:9200`）は、どちらも手元の PC からだけ接続できるようにしてあります。Elasticsearch は手元専用なので、ログインを無くしています
+- **メモリ**：Elasticsearch で約 1.6 GB 使います（起動した直後に `docker stats` で測った値）。使わないときは `docker compose stop es` で止められます
 - **DB の接続設定**：MySQL 8.4 の標準のログイン方式（`caching_sha2_password`）では、MySQL を起動し直した直後の最初のログインに、暗号化した通信（TLS）かサーバーの公開鍵が必要です。このリポジトリでは TLS を使わないので、`allowPublicKeyRetrieval: true`（公開鍵をサーバーから受け取る）を指定しています（[src/lib/db.ts](src/lib/db.ts)、[src/lib/mariadb.ts](src/lib/mariadb.ts)）
 
 ## ファイル構成
@@ -151,7 +151,7 @@ npm run es:verify                       # MySQL と Elasticsearch で、同じ�
 | [prisma/schema.prisma](prisma/schema.prisma) | テーブルの定義 |
 | [scripts/download.sh](scripts/download.sh) | データのダウンロード |
 | [scripts/make-test-csv.sh](scripts/make-test-csv.sh) | v4 の確認用 CSV を作る |
-| [compose.yaml](compose.yaml) | MySQL 8.4（`LOAD DATA LOCAL` を使えるよう `--local-infile=1` を指定）、Elasticsearch 9.5.5、Kibana 9.5.5 |
+| [compose.yaml](compose.yaml) | MySQL 8.4（`LOAD DATA LOCAL` を使えるよう `--local-infile=1` を指定）、Elasticsearch 9.5.5 |
 | [docs/](docs/) | 各版の詳しい説明（[v1](docs/v1-naive.md)・[v2](docs/v2-stream.md)・[v3](docs/v3-load-data.md)・[v4](docs/v4-sync.md)・[v5](docs/v5-query.md)・[es:index](docs/es-index.md)）と[ログの説明](docs/logs.md) |
 
 ## 技術
