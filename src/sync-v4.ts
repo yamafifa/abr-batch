@@ -15,17 +15,17 @@
  *
  * 使い方: npm run sync:v4 -- [--dry-run] [--batch 件数] [--max-delete-ratio 割合] [--force] [CSVのパス]
  *   --dry-run           DB を変えずに、ログだけ出す
- *   --max-delete-ratio  CSV の件数が DB よりこの割合以上少ないときは止める（既定 0.1 = 10%）
+ *   --max-delete-ratio  CSV の件数が DB よりこの割合以上少ないときは止める（0 以上 1 未満。既定 0.1 = 10%）
  *   --force             上の安全装置を無視して実行する
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { createGzip, type Gzip } from "node:zlib";
-import { resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { parse } from "csv-parse";
+import { MAX_BATCH, readBatchArgs } from "./lib/args.js";
 import { logEnd, logStart } from "./lib/batch-log.js";
 import { checkRsdtCsv } from "./lib/csv-check.js";
 import type { Connection } from "mariadb";
@@ -43,21 +43,17 @@ const TABLE = "mt_rsdtdsp_rsdt";
 type Query = ReturnType<SqlLog["wrap"]>;
 
 // ---- 引数 ----
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const flag = (name: string): boolean => args.includes(name);
-const VALUE_OPTS = new Set(["--batch", "--max-delete-ratio"]);
-const dryRun = flag("--dry-run");
-const force = flag("--force");
-const batchSize = Number(opt("--batch") ?? 1000);
-const maxDeleteRatio = Number(opt("--max-delete-ratio") ?? 0.1);
-const file = resolve(
-  args.find((a, i) => !a.startsWith("--") && !VALUE_OPTS.has(args[i - 1] ?? "")) ??
-    "data/mt_rsdtdsp_rsdt_pref13.csv",
-);
+const { options, file } = readBatchArgs({
+  usage: "npm run sync:v4 -- [--dry-run] [--batch 件数] [--max-delete-ratio 割合] [--force] [CSVのパス]",
+  options: {
+    "dry-run": { type: "flag" },
+    force: { type: "flag" },
+    batch: { type: "int", min: 1, max: MAX_BATCH, default: 1000 },
+    "max-delete-ratio": { type: "ratio", default: 0.1 },
+  },
+  csv: true,
+});
+const { "dry-run": dryRun, force, batch: batchSize, "max-delete-ratio": maxDeleteRatio } = options;
 
 // ---- CSV ----
 
@@ -235,7 +231,7 @@ try {
   if (dbCount > 0 && csvCount < dbCount * (1 - maxDeleteRatio) && !force) {
     throw new Error(
       `CSV の件数が DB より ${(maxDeleteRatio * 100).toFixed(0)}% 以上少ないので止めました。` +
-        "CSV が正しいことを確かめてから --force を付けて実行してください",
+        "CSV が正しいことを確かめてから npm run sync:v4 -- --force のように --force を付けて実行してください",
     );
   }
 

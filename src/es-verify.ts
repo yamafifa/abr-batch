@@ -13,18 +13,20 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { Connection } from "mariadb";
+import { readBatchArgs } from "./lib/args.js";
 import { ALIAS, es } from "./lib/es.js";
 import { fold } from "./lib/fold.js";
 import { createConnection } from "./lib/mariadb.js";
 import { stampJst } from "./lib/time.js";
 
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const seed = Number(opt("--seed") ?? 1);
-const pairCount = Number(opt("--pairs") ?? 300);
+const { options } = readBatchArgs({
+  usage: "npm run es:verify -- [--seed 1] [--pairs 300]",
+  options: {
+    seed: { type: "int", min: 0, default: 1 },
+    pairs: { type: "int", min: 0, default: 300 },
+  },
+});
+const { seed, pairs: pairCount } = options;
 
 const TABLE = "mt_rsdtdsp_rsdt";
 

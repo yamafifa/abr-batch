@@ -20,7 +20,10 @@ const BAD_CSVS: [string, string | null, RegExp][] = [
   ["列が足りない", csvText(3, { header: header.replace(",remarks", "") }), /列/],
   ["列の順番が違う", csvText(3, { header: header.replace("lg_code,machiaza_id", "machiaza_id,lg_code") }), /列/],
   ["ヘッダーが無い", csvText(3).split("\r\n").slice(1).join("\r\n"), /列/],
-  ["1 行目のデータの列数が違う", csvText(3).replace("内幸町,", "内幸町,余分,"), /列の数/],
+  ["1 行目のデータの列数が違う", csvText(3).replace("内幸町,", "内幸町,余分,"), /2 行目が 23 列/],
+  ["途中の行の列数が違う", csvText(3).replace(/(,内幸町)([^]*?)(,内幸町)/, "$1$2$3,余分"), /3 行目が 23 列/],
+  ["途中に空行がある", csvText(3).replace("\r\n", "\r\n\r\n"), /2 行目が空行/],
+  ["文字コードが UTF-8 でない", "shift_jis", /UTF-8/],
   ["改行が混ざっている（ヘッダーだけ CRLF）", csvText(3, { eol: "\n" }).replace("\n", "\r\n"), /改行/],
   ["改行が混ざっている（ヘッダーだけ LF）", csvText(3).replace("\r\n", "\n"), /改行/],
   ["BOM 付き", "\uFEFF" + csvText(3), /BOM/],
@@ -29,6 +32,8 @@ const BAD_CSVS: [string, string | null, RegExp][] = [
 function place(dir: string, content: string | null): string {
   const path = join(dir, "in.csv");
   if (content === "dir") mkdirSync(path);
+  // 「千代田区」を Shift_JIS のバイトにしたもの
+  else if (content === "shift_jis") writeFileSync(path, Buffer.from(csvText(3).replace(/千代田区/g, "\x90\xe7\x91\xe3\x93\x63\x8b\xe6").replace(/[^\x00-\xff]/g, ""), "latin1"));
   else if (content !== null) writeFileSync(path, content);
   return path;
 }
@@ -53,7 +58,7 @@ for (const script of BATCHES) {
     const db = await countingServer(t);
     const r = await runBatch(script, [place(cwd, csvText(3))], {
       cwd, databaseUrl: `mysql://u:p@127.0.0.1:${db.port}/abr_test`, esUrl: NO_ES,
-      timeoutMs: 5_000, // Prisma はつながらない DB に 10 秒以上ねばるので、途中で止める
+      timeoutMs: 10_000, // Prisma はつながらない DB に 20 秒ねばるので、途中で止める
     });
     assert.ok(db.connections() > 0, r.out);
     assert.notEqual(r.code, 0);
@@ -81,6 +86,16 @@ test("checkRsdtCsv：最後の行に改行が無くても通る", async (t) => {
   await checkRsdtCsv(place(tempDir(t), csvText(1).trimEnd()), { crlf: true });
 });
 
-test("checkRsdtCsv：確かめる範囲（先頭 64 KB）より大きい CSV も通る", async (t) => {
-  await checkRsdtCsv(place(tempDir(t), csvText(2000)), { crlf: true });
+test("checkRsdtCsv：確かめる範囲（先頭 64 KB）が、行や文字のどこで切れても通る", async (t) => {
+  const path = join(tempDir(t), "in.csv");
+  // 1 行目のデータの最後の列を 1 文字ずつ伸ばして、切れ目をずらす（1 行は約 90 バイト）
+  for (let i = 0; i < 100; i++) {
+    writeFileSync(path, csvText(2000).replace(",0,\r\n", `,0,${"x".repeat(i)}\r\n`));
+    await checkRsdtCsv(path, { crlf: true });
+  }
+});
+
+test("checkRsdtCsv：値を \" で囲んだ行より前の行は、列の数を見る", async (t) => {
+  const path = place(tempDir(t), csvText(3).replace("内幸町,", "内幸町,余分,").replace("006,003", '"006",003'));
+  await assert.rejects(checkRsdtCsv(path), /2 行目が 23 列/);
 });

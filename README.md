@@ -122,14 +122,16 @@ npm run es:verify                       # MySQL と Elasticsearch で、同じ�
 
 オプション：
 
-- v2：`--batch 件数`（1 回にまとめる件数、既定 1,000）
-- v3：`--chunk-mb 大きさ`（1 回の LOAD DATA で送る大きさ、既定 4 MB）
-- v4：`--dry-run`（DB を変えずにログだけ出す）、`--batch 件数`（既定 1,000）、`--max-delete-ratio 割合`（既定 0.1）、`--force`（安全装置を無視する）
-- v5：`--batch 件数`（1 回にまとめる件数、既定 1,000）
-- es:index：`--batch 件数`（1 回の Bulk API で送る件数、既定 5,000）
+- v2：`--batch 件数`（1 回にまとめる件数。1〜10,000、既定 1,000）
+- v3：`--chunk-mb 大きさ`（1 回の LOAD DATA で送る大きさ。1〜48 の整数、既定 4 MB）
+- v4：`--dry-run`（DB を変えずにログだけ出す）、`--batch 件数`（1〜10,000、既定 1,000）、`--max-delete-ratio 割合`（0 以上 1 未満、既定 0.1）、`--force`（安全装置を無視する）
+- v5：`--batch 件数`（1 回にまとめる件数。1〜10,000、既定 1,000）
+- es:index：`--batch 件数`（1 回の Bulk API で送る件数。1〜10,000、既定 5,000）
 - es:verify：`--seed 数`（検索語を選ぶ乱数の種、既定 1）、`--pairs 個数`（項目ごとに選ぶ 2 文字の並びの数、既定 300）
 
-取り込む CSV は、DB につなぐ前に確かめます。無い・空・データの行が無い・列の名前か並びが配布 CSV と違う・改行の CRLF と LF が混ざっているときは、テーブルに触らずに止まります（v3 は、改行が CRLF でないときも止まります）。見るのは先頭の 64 KB だけなので、取り込みの途中で失敗したとき（途中の行が壊れている、DB が切れたなど）は、テーブルは空か途中までになります。そのときは `npm run import:v3` で入れ直してください。また、同じ形の別の CSV（別の県のデータなど）を渡したことは見分けられません。
+オプションは `npm run 名前 --` のあとに書きます。知らないオプション・値の抜け・範囲の外の値は、何も始めずに止まります。`npm run sync:v4 --dry-run` のように `--` を付け忘れると、npm がオプションを受け取ってしまいバッチに届かないので、これも止めます（`--force` と、オプション名の打ち間違いのうち `--dry-run` と 2 文字以内の違いでないものは見分けられません）。
+
+取り込む CSV は、DB につなぐ前に確かめます。無い・空・データの行が無い・文字コードが UTF-8 でない・列の名前か並びが配布 CSV と違う・列の数が違う行や空行がある・改行の CRLF と LF が混ざっているときは、テーブルに触らずに止まります（v3 は、改行が CRLF でないときも止まります）。見るのは先頭の 64 KB だけなので、取り込みの途中で失敗したとき（途中の行が壊れている、DB が切れたなど）は、テーブルは空か途中までになります。そのときは `npm run import:v3` で入れ直してください。また、同じ形の別の CSV（別の県のデータなど）を渡したことは見分けられません。
 
 ### テスト
 
@@ -166,7 +168,7 @@ docker rm -f -v abr-batch-test-db
 | [src/import-v5.ts](src/import-v5.ts) | v5：ストリーミング処理 + まとめて INSERT（mariadb ドライバーの `query`） |
 | [src/es-index.ts](src/es-index.ts) | es:index：DB から Elasticsearch の検索用インデックスを作り直す |
 | [src/es-verify.ts](src/es-verify.ts) | es:verify：MySQL の LIKE と Elasticsearch で、同じ検索の件数が同じか比べる |
-| [src/lib/](src/lib/) | 共通部品（DB 接続、CSV の検査、Elasticsearch の呼び出し、検索用の文字そろえ、列の定義、計測、実行ログ、SQL ログ、日本時間） |
+| [src/lib/](src/lib/) | 共通部品（DB 接続、引数と CSV の検査、Elasticsearch の呼び出し、検索用の文字そろえ、列の定義、計測、実行ログ、SQL ログ、日本時間） |
 | [test/](test/) | テスト（`node:test`） |
 | [prisma/schema.prisma](prisma/schema.prisma) | テーブルの定義 |
 | [scripts/download.sh](scripts/download.sh) | データのダウンロード |

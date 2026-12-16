@@ -10,24 +10,20 @@
  *
  * 使い方: npm run import:v3 -- [--chunk-mb 区切る大きさ(MB)] [CSVのパス]
  */
-import "dotenv/config";
 import { createReadStream } from "node:fs";
-import { resolve } from "node:path";
 import { Readable } from "node:stream";
+import { readBatchArgs } from "./lib/args.js";
 import { checkRsdtCsv } from "./lib/csv-check.js";
 import { createConnection } from "./lib/mariadb.js";
 import { report } from "./lib/measure.js";
 
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const chunkBytes = Number(opt("--chunk-mb") ?? 4) * 1024 * 1024;
-const file = resolve(
-  args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ??
-    "data/mt_rsdtdsp_rsdt_pref13.csv",
-);
+const { options, file } = readBatchArgs({
+  usage: "npm run import:v3 -- [--chunk-mb 区切る大きさ(MB)] [CSVのパス]",
+  // 上限：1 回に送る量は、区切る大きさ + 最大 1 MB。MySQL の max_allowed_packet（64 MB）に余裕を持って収める
+  options: { "chunk-mb": { type: "int", min: 1, max: 48, default: 4 } },
+  csv: true,
+});
+const chunkBytes = options["chunk-mb"] * 1024 * 1024;
 // テーブルを空にする前に、CSV を確かめる
 await checkRsdtCsv(file, { crlf: true });
 

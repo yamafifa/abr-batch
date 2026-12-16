@@ -13,6 +13,7 @@ const BAD_URLS: [string, string | undefined][] = [
   ["MySQL でない", `postgresql://abr:${SECRET}@127.0.0.1:1/abr`],
   ["パスワードの @ と / をそのまま書いている", `mysql://abr:pa@${SECRET}/wd@127.0.0.1:1/abr`],
   ["パスワードの / をそのまま書いている", `mysql://abr:1/${SECRET}@127.0.0.1:1/abr`],
+  ["パスワードの @ / ? をそのまま書いている", `mysql://abr:pa@${SECRET}/c?d@127.0.0.1:1/abr`],
   ["DB の名前が無い", `mysql://abr:${SECRET}@127.0.0.1:1`],
   ["パスワードの % が壊れている", `mysql://abr:${SECRET}%zz@127.0.0.1:1/abr`],
 ];

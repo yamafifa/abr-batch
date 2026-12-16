@@ -19,9 +19,9 @@ export function databaseConfig(value = process.env["DATABASE_URL"]): DatabaseCon
       password: decodeURIComponent(url.password),
       database: decodeURIComponent(url.pathname.replace(/^\//, "")),
     };
-    // パスワードの @ や / をそのまま書くと、URL の区切りがずれて、パスワードの一部がホスト名や DB 名になる。
+    // パスワードの @ / ? # をそのまま書くと、URL の区切りがずれて、パスワードの一部がホスト名や DB 名になる。
     // ホスト名は接続のエラー文に出るので、つなぐ前に止める
-    const shifted = /[@/]/.test(url.pathname.slice(1));
+    const shifted = /[@/]/.test(url.pathname.slice(1)) || /@/.test(url.search + url.hash);
     if (!shifted && /^(mysql|mariadb):$/.test(url.protocol) && config.host && config.database) return config;
   } catch {
     // 下で案内を出す。元のエラーは、URL の中身が入っているので付けない
@@ -31,7 +31,7 @@ export function databaseConfig(value = process.env["DATABASE_URL"]): DatabaseCon
 
 function guide(problem: string): Error {
   return new Error(
-    `${problem}。.env に DATABASE_URL="mysql://ユーザー:パスワード@ホスト:ポート/DB名" の形で書いてください。パスワードの記号は、@ なら %40、/ なら %2F のように書きます` +
+    `${problem}。.env に DATABASE_URL="mysql://ユーザー:パスワード@ホスト:ポート/DB名" の形で書いてください。パスワードの記号は、@ は %40、/ は %2F、? は %3F、# は %23 のように書きます` +
       "（手元の DB なら cp .env.example .env）",
   );
 }

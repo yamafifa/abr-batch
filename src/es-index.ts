@@ -8,6 +8,7 @@
  * 使い方: npm run es:index -- [--batch 1回に送る件数]
  */
 import type { Connection } from "mariadb";
+import { MAX_BATCH, readBatchArgs } from "./lib/args.js";
 import { logEnd, logStart } from "./lib/batch-log.js";
 import { ALIAS, INDEX_PREFIX, aliasTargets, es } from "./lib/es.js";
 import { fold } from "./lib/fold.js";
@@ -16,12 +17,11 @@ import { report } from "./lib/measure.js";
 import { ALL_COLUMNS, KEY_COLUMNS, type Row } from "./lib/rsdt-columns.js";
 import { stampJst } from "./lib/time.js";
 
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const batchSize = Number(opt("--batch") ?? 5000);
+const { options } = readBatchArgs({
+  usage: "npm run es:index -- [--batch 1回に送る件数]",
+  options: { batch: { type: "int", min: 1, max: MAX_BATCH, default: 5000 } },
+});
+const batchSize = options.batch;
 
 const TABLE = "mt_rsdtdsp_rsdt";
 
