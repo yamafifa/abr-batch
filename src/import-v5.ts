@@ -9,6 +9,7 @@
  */
 import { createReadStream } from "node:fs";
 import { parse } from "csv-parse";
+import { checkRsdtCsv } from "./lib/csv-check.js";
 import { createConnection } from "./lib/mariadb.js";
 import { report } from "./lib/measure.js";
 import { ALL_COLUMNS, normalizeCsvRow, type Row } from "./lib/rsdt-columns.js";
@@ -26,6 +27,9 @@ const file =
 
 const COLS_SQL = ALL_COLUMNS.map((c) => `\`${c}\``).join(", ");
 const ROW_PLACEHOLDER = `(${ALL_COLUMNS.map(() => "?").join(", ")})`;
+
+// テーブルを空にする前に、CSV を確かめる
+await checkRsdtCsv(file);
 
 const conn = await createConnection();
 const startedAt = process.hrtime.bigint();

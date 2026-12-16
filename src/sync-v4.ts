@@ -27,6 +27,7 @@ import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { parse } from "csv-parse";
 import { logEnd, logStart } from "./lib/batch-log.js";
+import { checkRsdtCsv } from "./lib/csv-check.js";
 import type { Connection } from "mariadb";
 import { createConnection } from "./lib/mariadb.js";
 import { SqlLog } from "./lib/sql-log.js";
@@ -218,6 +219,9 @@ async function flushDeletes(): Promise<void> {
 }
 
 try {
+  // 列が欠けた CSV で、全件の値を空に更新してしまわないよう、つなぐ前に確かめる
+  await checkRsdtCsv(file);
+
   readerConn = await createConnection({ dateStrings: true });
   writerConn = await createConnection();
   reader = sqlLog.wrap(readerConn, "reader");

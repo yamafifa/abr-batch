@@ -18,7 +18,7 @@ npm run import:v3 -- --chunk-mb 16   # 区切る大きさを変える
 ```
 
 - MySQL 側で `LOAD DATA LOCAL` を許可する設定（`--local-infile=1`）が必要です。[compose.yaml](../compose.yaml) で設定してあります
-- 実行前に、テーブルの中身をすべて消します（`TRUNCATE`）
+- 実行前に、テーブルの中身をすべて消します（`TRUNCATE`）。その前に CSV を確かめ、無い・空・列が違う・改行が CRLF でないときは、DB につながずに止まります
 
 ## 計測結果（全件 1,752,573 件）
 

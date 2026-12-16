@@ -1,0 +1,104 @@
+/**
+ * 本物の MySQL が要るテスト。テーブルを空にするので、使い捨ての DB だけで動かす
+ * TEST_DATABASE_URL が無いとき（CI など）は飛ばす。動かし方は README の「テスト」
+ */
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import mariadb, { type Connection } from "mariadb";
+import { databaseConfig } from "../src/lib/database-url.js";
+import { ALL_COLUMNS } from "../src/lib/rsdt-columns.js";
+import { NO_ES, assertNotShared, csvText, runBatch, tempDir } from "./helper.js";
+
+const databaseUrl = process.env["TEST_DATABASE_URL"];
+const TABLE = "mt_rsdtdsp_rsdt";
+const IMPORTS = ["import-naive.ts", "import-v2.ts", "import-v3.ts", "import-v5.ts"];
+
+describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が無い" }, () => {
+  let conn: Connection;
+
+  before(async () => {
+    assertNotShared(databaseUrl!);
+    const config = databaseConfig(databaseUrl);
+    // テーブルを消すので、名前が test か、_test で終わる DB だけで動かす
+    if (!/(^|_)test$/.test(config.database)) throw new Error("TEST_DATABASE_URL の DB 名が _test で終わっていないので止めました");
+    conn = await mariadb.createConnection({
+      ...config,
+      allowPublicKeyRetrieval: true, multipleStatements: true,
+    });
+    await conn.query(`DROP TABLE IF EXISTS ${TABLE}`);
+    const dir = fileURLToPath(new URL("../prisma/migrations/", import.meta.url));
+    for (const d of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort()) {
+      await conn.query(readFileSync(join(dir, d, "migration.sql"), "utf8"));
+    }
+  });
+  after(() => conn?.end());
+
+  const state = async (): Promise<{ n: number; checksum: string }> => {
+    const n = Number((await conn.query(`SELECT COUNT(*) AS n FROM ${TABLE}`))[0].n);
+    const checksum = String((await conn.query(`CHECKSUM TABLE ${TABLE}`))[0].Checksum);
+    return { n, checksum };
+  };
+  const run = (script: string, args: string[], cwd: string) =>
+    runBatch(script, args, { cwd, databaseUrl: databaseUrl!, esUrl: NO_ES });
+  const csv = (dir: string, name: string, text: string): string => {
+    writeFileSync(join(dir, name), text);
+    return join(dir, name);
+  };
+
+  test("取り込み 4 本は、どれも同じ中身になる", async (t) => {
+    const cwd = tempDir(t);
+    const file = csv(cwd, "in.csv", csvText(50));
+    const sums = new Set<string>();
+    for (const script of IMPORTS) {
+      const r = await run(script, [file], cwd);
+      assert.equal(r.code, 0, r.out);
+      const s = await state();
+      assert.equal(s.n, 50);
+      sums.add(s.checksum);
+    }
+    assert.equal(sums.size, 1);
+  });
+
+  for (const script of [...IMPORTS, "sync-v4.ts"]) {
+    test(`${script}：CSV のパスや中身が違っても、テーブルの中身は変わらない`, async (t) => {
+      const cwd = tempDir(t);
+      assert.equal((await run("import-v3.ts", [csv(cwd, "in.csv", csvText(50))], cwd)).code, 0);
+      const before = await state();
+      const bad = [
+        join(cwd, "typo.csv"),
+        csv(cwd, "columns.csv", csvText(50, { header: ALL_COLUMNS.join(",").replace(",remarks", "") })),
+        ...(script === "import-v3.ts" ? [csv(cwd, "lf.csv", csvText(50, { eol: "\n" }))] : []),
+      ];
+      for (const file of bad) {
+        assert.equal((await run(script, [file], cwd)).code, 1);
+        assert.deepEqual(await state(), before);
+      }
+    });
+  }
+
+  test("sync:v4：追加・更新・削除の件数が合い、反映後は CSV と同じ中身になる", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    // 1 行目を消し、2 行目を変え、最後に 2 行足す
+    const lines = csvText(52).split("\r\n");
+    lines.splice(1, 1);
+    lines[1] = lines[1]!.replace("内幸町", "外幸町");
+    const file = csv(cwd, "b.csv", lines.join("\r\n"));
+
+    const before = await state();
+    const dry = await run("sync-v4.ts", ["--dry-run", file], cwd);
+    assert.equal(dry.code, 0, dry.out);
+    assert.deepEqual(await state(), before);
+
+    const r = await run("sync-v4.ts", [file], cwd);
+    assert.equal(r.code, 0, r.out);
+    // 先に動かした dry-run の行も残っているので、最後の行だけを見る
+    assert.match(r.batchLog.trimEnd().split("\n").at(-1)!, /status="SUCCESS".*unchanged=48 insert=2 update=1 delete=1/);
+    const synced = await state();
+    assert.equal((await run("import-v3.ts", [file], cwd)).code, 0);
+    assert.deepEqual(await state(), synced);
+  });
+});

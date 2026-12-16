@@ -9,6 +9,7 @@
 import { createReadStream } from "node:fs";
 import { parse } from "csv-parse";
 import { clearLogs } from "@prisma/debug";
+import { checkRsdtCsv } from "./lib/csv-check.js";
 import { createPrisma } from "./lib/db.js";
 import { report } from "./lib/measure.js";
 import { toRsdt, type RsdtCsvRow } from "./lib/rsdt.js";
@@ -24,6 +25,9 @@ const batchSize = Number(opt("--batch") ?? 1000);
 const file =
   args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ??
   "data/mt_rsdtdsp_rsdt_pref13.csv";
+
+// テーブルを空にする前に、CSV を確かめる
+await checkRsdtCsv(file);
 
 const prisma = createPrisma();
 const startedAt = process.hrtime.bigint();

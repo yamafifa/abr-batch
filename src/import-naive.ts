@@ -7,6 +7,7 @@
  */
 import { readFileSync } from "node:fs";
 import { parse } from "csv-parse/sync";
+import { checkRsdtCsv } from "./lib/csv-check.js";
 import { createPrisma } from "./lib/db.js";
 import { report } from "./lib/measure.js";
 import { toRsdt, type RsdtCsvRow } from "./lib/rsdt.js";
@@ -17,6 +18,9 @@ const limit = limitIdx >= 0 ? Number(args[limitIdx + 1]) : Infinity;
 const file =
   args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--limit") ??
   "data/mt_rsdtdsp_rsdt_pref13.csv";
+
+// テーブルを空にする前に、CSV を確かめる
+await checkRsdtCsv(file);
 
 const prisma = createPrisma();
 const startedAt = process.hrtime.bigint();
