@@ -88,6 +88,28 @@ for (const [name, method, pattern] of [
   });
 }
 
+test("次のページを読んでいる間に送信が失敗しても、作りかけを消して、送信の失敗として止まる", async () => {
+  fail("POST", /_bulk/, "before");
+  // 受け取る前に失敗が確定するよう、DB の読み込みを送信より遅くする（受け手が無いと、プロセスごと落ちる）
+  await assert.rejects(build(3, { delayMs: 200 }), /_bulk/);
+  assertUntouched();
+});
+
+test("DB の読み込みが失敗したら、送信が終わるのを待ってから作りかけを消す", async () => {
+  es.bulkDelayMs = 200;
+  await assert.rejects(build(3, { failAt: 1 }), /DB が切れた/);
+  // 待たずに消すと、あとから届いた送信が、同じ名前のインデックスを作り直してしまう
+  await sleep(400);
+  assertUntouched();
+});
+
+test("DB の読み込みと、そのとき送っていた分の両方が失敗しても、DB の失敗として止まる", async () => {
+  es.bulkDelayMs = 200;
+  fail("POST", /_bulk/, "after");
+  await assert.rejects(build(3, { failAt: 1 }), /DB が切れた/);
+  assertUntouched();
+});
+
 test("件数が合わなければ、付け替えない", async () => {
   await assert.rejects(buildIndex(NEW, pages(3), async () => 7, { count: 0 }), /件数が合いません/);
   assertUntouched();

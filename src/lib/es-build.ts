@@ -60,6 +60,7 @@ export async function buildIndex(
 ): Promise<{ deleted: string[] }> {
   let created = false;
   let switching = false;
+  let sending: Promise<void> | undefined;
   try {
     // 取り込み中は refresh（検索に出す処理）を止めて速くする。1 台なので複製は作らない
     await es("PUT", `/${index}`, {
@@ -69,10 +70,11 @@ export async function buildIndex(
     created = true;
 
     // DB から次のページを読む間に、前のページを Elasticsearch に送る
-    let sending: Promise<void> | undefined;
     for await (const rows of pages) {
       await sending;
       sending = bulk(index, rows);
+      // 次のページを読む間に失敗すると、await する前なので受け手が無く、プロセスごと落ちる。ここで受けておく（失敗は次の await で伝わる）
+      sending.catch(() => {});
       progress.count += rows.length;
     }
     await sending;
@@ -111,6 +113,8 @@ export async function buildIndex(
         { cause: e },
       );
     }
+    // 送っている途中なら、終わるのを待つ。先に消すと、あとから届いた分で同じ名前のインデックスが作り直されてしまう
+    await sending?.catch(() => {});
     // 作りかけのインデックスは消す（別名はまだ古いほうを指している）
     if (created) await es("DELETE", `/${index}`).catch(() => {});
     throw e;

@@ -214,5 +214,6 @@ describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が
     assert.equal(r.code, 1, r.out);
     assert.match(r.batchLog, /status="FAILED"/);
     assert.deepEqual(es.alias, ["rsdt_old"]);
+    assert.deepEqual([...es.indices.keys()], ["rsdt_old"]);
   });
 });
