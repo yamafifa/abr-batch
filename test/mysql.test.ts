@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import mariadb, { type Connection } from "mariadb";
+import { FakeEs } from "./fake-es.js";
 import { databaseConfig } from "../src/lib/database-url.js";
 import { ALL_COLUMNS } from "../src/lib/rsdt-columns.js";
 import { NO_ES, assertNotShared, csvText, runBatch, tempDir } from "./helper.js";
@@ -164,5 +165,54 @@ describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が
     const r = await run("sync-v4.ts", [csv(cwd, "b.csv", csvText(50).trimEnd())], cwd);
     assert.equal(r.code, 0, r.out);
     assert.match(r.batchLog, /unchanged=50 insert=0 update=0 delete=0/);
+  });
+
+  test("es:index：失敗したら FAILED と終了コード 1。使えているインデックスは残る", async (t) => {
+    const cwd = tempDir(t);
+    const es = await new FakeEs().start();
+    t.after(() => es.stop());
+    es.indices.set("rsdt_old", new Set(["a"]));
+    es.alias = ["rsdt_old"];
+    const index = () => runBatch("es-index.ts", ["--batch", "20"], { cwd, databaseUrl, esUrl: es.url });
+
+    await conn.query(`TRUNCATE TABLE ${TABLE}`);
+    const empty = await index();
+    assert.equal(empty.code, 1, empty.out);
+    assert.match(empty.batchLog, /status="FAILED".*0 件/);
+    assert.deepEqual(es.alias, ["rsdt_old"]);
+
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    es.failOn = (m, p) => (m === "DELETE" && p === "/rsdt_old" ? "before" : undefined);
+    const r = await index();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.batchLog.trimEnd().split("\n").at(-1)!, /status="FAILED".*count=50/);
+    assert.notDeepEqual(es.alias, ["rsdt_old"]);
+    assert.equal(es.indices.get(es.alias[0]!)?.size, 50);
+
+    // もう一度動かして成功すれば、残っていたものも消える（インデックスの名前は秒までなので、次の秒まで待つ）
+    es.failOn = () => undefined;
+    await new Promise((ok) => setTimeout(ok, 1100));
+    const again = await index();
+    assert.equal(again.code, 0, again.out);
+    assert.deepEqual([...es.indices.keys()], es.alias);
+  });
+
+  test("es:index：送信を待つ間に DB の接続が切れても、FAILED が残り、別名は古いまま", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    const es = await new FakeEs().start();
+    t.after(() => es.stop());
+    es.indices.set("rsdt_old", new Set(["a"]));
+    es.alias = ["rsdt_old"];
+    es.bulkDelayMs = 2000;
+    const running = runBatch("es-index.ts", ["--batch", "20"], { cwd, databaseUrl, esUrl: es.url });
+    await waitFor(() => es.calls.some((c) => c.endsWith("/_bulk")));
+    // 送っている間に次のページも読み終わり、DB の接続は待つだけになる
+    await new Promise((ok) => setTimeout(ok, 500));
+    assert.equal(await killIdle(), 1);
+    const r = await running;
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.batchLog, /status="FAILED"/);
+    assert.deepEqual(es.alias, ["rsdt_old"]);
   });
 });
