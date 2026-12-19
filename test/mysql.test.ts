@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import mariadb, { type Connection } from "mariadb";
 import { FakeEs } from "./fake-es.js";
 import { databaseConfig } from "../src/lib/database-url.js";
+import { fold } from "../src/lib/fold.js";
 import { ALL_COLUMNS } from "../src/lib/rsdt-columns.js";
 import { NO_ES, assertNotShared, csvText, runBatch, tempDir } from "./helper.js";
 
@@ -215,5 +216,63 @@ describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が
     assert.match(r.batchLog, /status="FAILED"/);
     assert.deepEqual(es.alias, ["rsdt_old"]);
     assert.deepEqual([...es.indices.keys()], ["rsdt_old"]);
+  });
+
+  test("es:verify：すべて合えば 0、合わなければ 1 で終わる。結果の TSV はどちらでも書く", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    const es = await new FakeEs().start();
+    t.after(() => es.stop());
+    es.indices.set("rsdt_a", new Set(Array.from({ length: 50 }, (_, i) => String(i))));
+    es.alias = ["rsdt_a"];
+    const tsv = (): string[][] => {
+      const name = readdirSync(join(cwd, "logs")).filter((f) => f.startsWith("es-verify-")).sort().at(-1)!;
+      return readFileSync(join(cwd, "logs", name), "utf8").trimEnd().split("\n").map((l) => l.split("\t"));
+    };
+    const verify = async () => {
+      const r = await runBatch("es-verify.ts", [], { cwd, databaseUrl, esUrl: es.url });
+      // TSV の名前は秒までなので、次に動かすときに同じ名前にならないようにする
+      await new Promise((ok) => setTimeout(ok, 1100));
+      return r;
+    };
+
+    // csvText の行は、検索する列がどれも同じ値。その値に当たれば全件、当たらなければ 0 件を返す
+    const values: Record<string, string> = { city: "千代田区", oaza_cho: "内幸町", chome: "一丁目" };
+    const correct = (query: string): number => {
+      const should: { wildcard: Record<string, { value: string }> }[] = JSON.parse(query).query.bool.should;
+      return should.some(({ wildcard }) =>
+        Object.entries(wildcard).some(([f, { value }]) => fold(values[f.replace("fold.", "")] ?? "").includes(value.slice(1, -1))),
+      ) ? 50 : 0;
+    };
+    es.countFor = correct;
+    const same = await verify();
+    assert.equal(same.code, 0, same.out);
+    assert.deepEqual(tsv()[0], ["group", "term", "mysql", "es", "same"]);
+    assert.ok(tsv().length > 30);
+    assert.ok(tsv().slice(1).every((l) => l[4] === "1"));
+
+    // 検索語のうち 1 つだけ合わない
+    es.countFor = (q) => (q.includes("*千*") ? 49 : correct(q));
+    const one = await verify();
+    assert.equal(one.code, 1, one.out);
+    assert.deepEqual(tsv().slice(1).filter((l) => l[4] === "0"), [["city", "千", "50", "49", "0"]]);
+
+    // 検索語はすべて合うが、全件の数が違う（Elasticsearch の中身が古い）
+    es.countFor = correct;
+    es.indices.get("rsdt_a")!.add("extra");
+    const stale = await verify();
+    assert.equal(stale.code, 1, stale.out);
+    assert.match(stale.out, /全件の数が違います/);
+    // 終わるまで何分もかかるので、最後の行だけを見ても分かるようにする
+    assert.match(stale.out.trimEnd().split("\n").at(-1)!, /合わない 0 .*全件の数が違います/);
+    assert.ok(tsv().slice(1).every((l) => l[4] === "1"));
+
+    // どちらも 0 件だと件数は合うが、何も確かめていない
+    await conn.query(`TRUNCATE TABLE ${TABLE}`);
+    es.indices.get("rsdt_a")!.clear();
+    es.countFor = () => 0;
+    const empty = await verify();
+    assert.equal(empty.code, 1, empty.out);
+    assert.match(empty.out, /0 件/);
   });
 });

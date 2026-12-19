@@ -13,6 +13,8 @@ export class FakeEs {
   /** "before"：何もせずに失敗を返す。"after"：処理はしたのに、応答だけ失敗する（接続が切れる） */
   failOn: (method: string, path: string) => Failure = () => undefined;
   bulkDelayMs = 0;
+  /** 検索の条件つきの _count が返す件数 */
+  countFor: (query: string) => number = () => 0;
   url = "";
 
   private server = createServer(async (req, res) => {
@@ -62,6 +64,7 @@ export class FakeEs {
       }
       return [200, { errors: false, items: [] }];
     }
+    if (rest === "_count" && body) return [200, { count: this.countFor(body) }];
     if (rest === "_count") return [200, { count: this.indices.get(this.alias.includes(first) ? first : first === "rsdt" ? this.alias[0]! : first)?.size ?? 0 }];
     return [200, {}];
   }
