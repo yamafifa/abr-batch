@@ -18,23 +18,20 @@
  *   --max-delete-ratio  CSV の件数が DB よりこの割合以上少ないときは止める（0 以上 1 未満。既定 0.1 = 10%）
  *   --force             上の安全装置を無視して実行する
  */
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { createGzip, type Gzip } from "node:zlib";
-import { pipeline } from "node:stream/promises";
-import { Transform } from "node:stream";
-import { parse } from "csv-parse";
 import { MAX_BATCH, readBatchArgs } from "./lib/args.js";
 import { logEnd, logStart } from "./lib/batch-log.js";
 import { checkRsdtCsv } from "./lib/csv-check.js";
 import type { Connection } from "mariadb";
 import { createConnection } from "./lib/mariadb.js";
+import { sortedCsvRows } from "./lib/sorted-csv.js";
 import { SqlLog } from "./lib/sql-log.js";
 import { nowJst, stampJst } from "./lib/time.js";
 import { report } from "./lib/measure.js";
 import {
-  ALL_COLUMNS, KEY_COLUMNS, VALUE_COLUMNS, compareKey, diffValues, keyOf, normalizeCsvRow,
+  ALL_COLUMNS, KEY_COLUMNS, VALUE_COLUMNS, compareKey, diffValues, keyOf,
   type Row,
 } from "./lib/rsdt-columns.js";
 
@@ -70,43 +67,6 @@ async function scanCsv(path: string): Promise<{ header: string[]; rows: number }
     for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) lines++;
   }
   return { header: header.split(/\r?\n/)[0]!.split(","), rows: lines - 1 };
-}
-
-/** CSV を主キー順に並べ替えて、1 行ずつ返す */
-async function* sortedCsvRows(path: string, header: string[]): AsyncGenerator<Row> {
-  const keyFields = KEY_COLUMNS.map((c) => header.indexOf(c) + 1);
-  if (keyFields.some((f, i) => f !== i + 1)) {
-    throw new Error("CSV の先頭 5 列が主キーになっていない");
-  }
-  // LC_ALL=C：文字コードの順で並べる（DB の ORDER BY と同じ順になる。主キーは数字だけ）
-  // -k1,5：先頭 5 列（主キー）で並べる。区切りの ',' は数字より小さいので、列ごとに比べたのと同じ順になる
-  const sort = spawn("sort", ["-t", ",", "-k1,5", "-S", "256M"], {
-    env: { ...process.env, LC_ALL: "C" },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  const sortDone = new Promise<void>((ok, ng) =>
-    sort.on("close", (code) => (code === 0 ? ok() : ng(new Error(`sort が失敗: ${code}`)))),
-  );
-
-  // ヘッダー行を外して sort に渡す
-  let skipped = false;
-  const dropHeader = new Transform({
-    transform(chunk: Buffer, _enc, cb) {
-      if (skipped) return cb(null, chunk);
-      const eol = chunk.indexOf(10);
-      if (eol === -1) return cb();
-      skipped = true;
-      cb(null, chunk.subarray(eol + 1));
-    },
-  });
-  const feeding = pipeline(createReadStream(path), dropHeader, sort.stdin);
-
-  const parser = sort.stdout.pipe(parse({ columns: header }));
-  for await (const r of parser as AsyncIterable<Record<string, string>>) {
-    yield normalizeCsvRow(r);
-  }
-  await feeding;
-  await sortDone;
 }
 
 // ---- DB ----
@@ -168,6 +128,7 @@ let writer: Query;
 const logPath = `logs/sync-${stamp}${dryRun ? "-dryrun" : ""}.jsonl.gz`;
 let gzip: Gzip | undefined;
 let logFile: WriteStream | undefined;
+let csvIt: AsyncGenerator<Row> | undefined;
 
 /** ログをまとめて書く。圧縮が追いつかないときは待つ（メモリに溜めすぎない） */
 async function writeLogs(entries: object[]): Promise<void> {
@@ -240,7 +201,7 @@ try {
   logFile = createWriteStream(logPath);
   gzip.pipe(logFile);
 
-  const csvIt = sortedCsvRows(file, header);
+  csvIt = sortedCsvRows(file, header);
   const dbIt = dbRows(reader, batchSize);
   let c = (await csvIt.next()).value as Row | undefined;
   let d = (await dbIt.next()).value as Row | undefined;
@@ -249,7 +210,7 @@ try {
 
   const nextC = async (): Promise<void> => {
     prevC = c;
-    c = (await csvIt.next()).value as Row | undefined;
+    c = (await csvIt!.next()).value as Row | undefined;
     if (c && prevC && compareKey(prevC, c) >= 0) {
       throw new Error(`CSV の並びがおかしい（主キーの重複か並べ替えの失敗）: ${JSON.stringify(keyOf(c))}`);
     }
@@ -308,6 +269,8 @@ try {
   process.exitCode = 1;
   console.error(err);
 } finally {
+  // 途中で止まったときも、裏で動いている sort を終わらせる
+  await csvIt?.return(undefined);
   if (gzip && logFile) {
     const closed = once(logFile, "close");
     gzip.end();

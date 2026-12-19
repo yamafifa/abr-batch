@@ -3,7 +3,7 @@
  * TEST_DATABASE_URL が無いとき（CI など）は飛ばす。動かし方は README の「テスト」
  */
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,18 @@ describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が
   };
   const run = (script: string, args: string[], cwd: string) =>
     runBatch(script, args, { cwd, databaseUrl: databaseUrl!, esUrl: NO_ES });
+  /** バッチがつないでいる接続を、待っている間（SQL を動かしていないとき）に切る。切った数を返す */
+  const killIdle = async (): Promise<number> => {
+    const ids: { id: bigint }[] = await conn.query(
+      "SELECT id FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND user = SUBSTRING_INDEX(CURRENT_USER(), '@', 1) AND command = 'Sleep'",
+    );
+    for (const { id } of ids) await conn.query(`KILL ${id}`);
+    return ids.length;
+  };
+  const waitFor = async (ready: () => boolean): Promise<void> => {
+    for (let i = 0; i < 200 && !ready(); i++) await new Promise((ok) => setTimeout(ok, 50));
+    assert.ok(ready(), "10 秒待っても、切る場面にならなかった");
+  };
   const csv = (dir: string, name: string, text: string): string => {
     writeFileSync(join(dir, name), text);
     return join(dir, name);
@@ -100,5 +112,57 @@ describe("本物の MySQL", { skip: databaseUrl ? false : "TEST_DATABASE_URL が
     const synced = await state();
     assert.equal((await run("import-v3.ts", [file], cwd)).code, 0);
     assert.deepEqual(await state(), synced);
+  });
+
+  test("sync:v4：主キーが重複した大きい CSV でも、すぐ終わって FAILED が残る", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    const before = await state();
+    const lines = csvText(50).trimEnd().split("\r\n");
+    // 同じ主キーの行をたくさん並べて、重複が見つかったときに sort がまだ出力中の状態にする
+    const file = csv(cwd, "dup.csv", [...lines, ...Array(200_000).fill(lines[1])].join("\r\n") + "\r\n");
+    const r = await run("sync-v4.ts", [file], cwd);
+    assert.equal(r.signal, null, "終わらないので止めた");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.batchLog, /status="FAILED".*主キーの重複/);
+    assert.deepEqual(await state(), before);
+  });
+
+  test("sync:v4：sort を起動できなくても、FAILED が残り、何も削除しない", async (t) => {
+    const cwd = tempDir(t);
+    const file = csv(cwd, "a.csv", csvText(50));
+    assert.equal((await run("import-v3.ts", [file], cwd)).code, 0);
+    const before = await state();
+    const r = await runBatch("sync-v4.ts", [file], { cwd, databaseUrl, esUrl: NO_ES, env: { PATH: cwd } });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.batchLog, /status="FAILED".*sort を起動できません/);
+    assert.deepEqual(await state(), before);
+  });
+
+  test("sync:v4：並べ替えを待つ間に DB の接続が切れても、FAILED が残り、何も変えない", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    const before = await state();
+    // 並べ替えに 2 秒かかる sort。始まったら sorting というファイルを作る
+    const bin = join(cwd, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sort"), `#!/bin/sh\n: > "${cwd}/sorting"\nsleep 2\nPATH=/usr/bin:/bin exec sort "$@"\n`, { mode: 0o755 });
+    const running = runBatch("sync-v4.ts", [csv(cwd, "b.csv", csvText(52))], {
+      cwd, databaseUrl, esUrl: NO_ES, env: { PATH: `${bin}:/usr/bin:/bin` },
+    });
+    await waitFor(() => existsSync(join(cwd, "sorting")));
+    assert.equal(await killIdle(), 2);
+    const r = await running;
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.batchLog, /status="FAILED"/);
+    assert.deepEqual(await state(), before);
+  });
+
+  test("sync:v4：最後の行に改行が無い CSV でも、同じ中身なら更新は 0 件", async (t) => {
+    const cwd = tempDir(t);
+    assert.equal((await run("import-v3.ts", [csv(cwd, "a.csv", csvText(50))], cwd)).code, 0);
+    const r = await run("sync-v4.ts", [csv(cwd, "b.csv", csvText(50).trimEnd())], cwd);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.batchLog, /unchanged=50 insert=0 update=0 delete=0/);
   });
 });
