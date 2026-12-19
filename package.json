@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "tsx --test \"test/**/*.test.ts\"",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "download": "bash scripts/download.sh",

@@ -9,21 +9,25 @@
 import { createReadStream } from "node:fs";
 import { parse } from "csv-parse";
 import { clearLogs } from "@prisma/debug";
+import { MAX_BATCH, readBatchArgs } from "./lib/args.js";
+import { checkRsdtCsv } from "./lib/csv-check.js";
 import { createPrisma } from "./lib/db.js";
 import { report } from "./lib/measure.js";
 import { toRsdt, type RsdtCsvRow } from "./lib/rsdt.js";
 import type { Prisma } from "./generated/prisma/client.js";
 
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const limit = Number(opt("--limit") ?? Infinity);
-const batchSize = Number(opt("--batch") ?? 1000);
-const file =
-  args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ??
-  "data/mt_rsdtdsp_rsdt_pref13.csv";
+const { options, file } = readBatchArgs({
+  usage: "npm run import:v2 -- [--limit 件数] [--batch 1回の件数] [CSVのパス]",
+  options: {
+    limit: { type: "int", min: 1, default: Infinity },
+    batch: { type: "int", min: 1, max: MAX_BATCH, default: 1000 },
+  },
+  csv: true,
+});
+const { limit, batch: batchSize } = options;
+
+// テーブルを空にする前に、CSV を確かめる
+await checkRsdtCsv(file);
 
 const prisma = createPrisma();
 const startedAt = process.hrtime.bigint();

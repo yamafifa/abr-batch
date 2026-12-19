@@ -6,6 +6,7 @@
  *   - その項目の値に出てくる文字すべて
  *   - 2 文字の並びから、無作為に --pairs 個（既定 300）。乱数の種（--seed、既定 1）が同じなら、DB が同じ限り同じ検索語になる
  *   - 全角・半角・かなの例（EXTRA）
+ * - 1 つでも合わないとき（全件の数も含む）と、どちらも 0 件のときは終了コード 1、すべて合えば 0 で終わる
  * - 結果は logs/es-verify-日時.tsv に、検索語ごとに書く（logs/ は Git に入れない）
  * - 先に npm run es:index で、Elasticsearch の中身を今の DB にそろえておく。AP で編集・削除したあとだと、その分も合わなくなる
  *
@@ -13,18 +14,20 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { Connection } from "mariadb";
+import { readBatchArgs } from "./lib/args.js";
 import { ALIAS, es } from "./lib/es.js";
 import { fold } from "./lib/fold.js";
 import { createConnection } from "./lib/mariadb.js";
 import { stampJst } from "./lib/time.js";
 
-const args = process.argv.slice(2);
-const opt = (name: string): string | undefined => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const seed = Number(opt("--seed") ?? 1);
-const pairCount = Number(opt("--pairs") ?? 300);
+const { options } = readBatchArgs({
+  usage: "npm run es:verify -- [--seed 1] [--pairs 300]",
+  options: {
+    seed: { type: "int", min: 0, default: 1 },
+    pairs: { type: "int", min: 0, default: 300 },
+  },
+});
+const { seed, pairs: pairCount } = options;
 
 const TABLE = "mt_rsdtdsp_rsdt";
 
@@ -110,14 +113,19 @@ const rand = random(seed);
 const lines = ["group\tterm\tmysql\tes\tsame"];
 let total = 0;
 let bad = 0;
+/** 検索語ごとの件数とは別に、比べる前から分かる問題 */
+let problem = "";
 
 try {
   // 全件の数がずれていたら、Elasticsearch の中身が古い
   const all = Number(((await conn.query(`SELECT COUNT(*) AS n FROM ${TABLE}`)) as { n: bigint }[])[0]?.n ?? 0);
   const esAll = (await es<{ count: number }>("GET", `/${ALIAS}/_count`)).count;
   if (all !== esAll) {
-    console.log(`全件の数が違います（MySQL ${all}、Elasticsearch ${esAll}）。先に npm run es:index を実行してください`);
+    problem = `全件の数が違います（MySQL ${all}、Elasticsearch ${esAll}）。先に npm run es:index を実行してください`;
+  } else if (all === 0) {
+    problem = "どちらも 0 件なので、確かめたことになりません。先にデータを入れて npm run es:index を実行してください";
   }
+  if (problem) console.log(problem);
 
   for (const [group, cols] of GROUPS) {
     for (const t of await terms(conn, cols, rand)) {
@@ -140,4 +148,5 @@ try {
 mkdirSync("logs", { recursive: true });
 const file = `logs/es-verify-${stampJst()}.tsv`;
 writeFileSync(file, lines.join("\n") + "\n");
-console.log(`比べた数 ${total}  合わない ${bad}  （seed=${seed} pairs=${pairCount}、検索語ごとの結果: ${file}）`);
+console.log(`比べた数 ${total}  合わない ${bad}  （seed=${seed} pairs=${pairCount}、検索語ごとの結果: ${file}）${problem && `  ${problem}`}`);
+if (bad > 0 || problem) process.exitCode = 1;
